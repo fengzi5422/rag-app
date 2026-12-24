@@ -64,15 +64,25 @@ const subs = {
 
       <div class="sidebar-footer">
         <div style="font-size: 13px; margin-bottom: 12px">{{ user.username }} <el-button text size="small" @click="signOut">退出</el-button></div>
-        <div class="settings-btn" @click="settingsVisible = true">
+        <button type="button" class="settings-btn" @click="settingsVisible = true">
           <el-icon><Setting /></el-icon><span>设置</span>
-        </div>
+        </button>
         <div class="version">素笺墨线 · v1.2</div>
       </div>
     </el-aside>
 
     <el-container class="workbench">
       <el-header class="topbar" height="64px">
+        <nav class="mobile-nav" aria-label="工作区导航">
+          <select aria-label="切换页面" v-model="active">
+            <option value="chat">智能问答</option>
+            <option value="kb">向量库管理</option>
+            <option value="doc">资料管理</option>
+            <option v-if="user.is_admin" value="access">账号管理</option>
+          </select>
+          <el-button text @click="settingsVisible = true">设置</el-button>
+          <el-button text @click="signOut">退出</el-button>
+        </nav>
         <div class="topbar-title-group">
           <span class="chapter serif">{{ chapters[active] }}</span>
           <div>
@@ -257,5 +267,15 @@ const subs = {
   display: flex;
   flex-direction: column;
   animation: rise 0.4s ease both;
+}
+.mobile-nav {display:none}
+.settings-btn {border:0;width:100%;background:transparent}
+@media (max-width: 840px) {
+  .sidebar,.topbar-title-group {display:none}
+  .topbar {height:48px;padding:0 10px}
+  .mobile-nav {display:flex;align-items:center;gap:4px;width:100%}
+  .mobile-nav select {min-width:0;flex:1;background:var(--paper);border:1px solid var(--hairline);border-radius:8px;padding:7px;color:var(--ink)}
+  .page-wrap {padding:4px}
+  .main-area {min-width:0}
 }
 </style>

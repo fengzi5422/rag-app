@@ -35,7 +35,7 @@ export function createChatStreamer(fetchImpl = fetch) {
       let reader = null
       let terminal = false
       const emit = event => {
-        if (ownController.signal.aborted) return
+        if (terminal || ownController.signal.aborted) return
         if (event.event === 'done' || event.event === 'error') terminal = true
         onEvent(event)
       }
@@ -51,21 +51,31 @@ export function createChatStreamer(fetchImpl = fetch) {
           clearAuth()
           globalThis.dispatchEvent?.(new Event('rag:unauthorized'))
         }
-        if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`)
+        if (!response.ok) {
+          const message = response.status === 401 ? '登录已过期，请重新登录。'
+            : response.status === 429 ? '请求过于频繁，请稍后再试。'
+              : `请求失败（HTTP ${response.status}），请稍后再试。`
+          emit({ event: 'error', data: { message } })
+          return
+        }
         reader = response.body.getReader()
         const decoder = new TextDecoder()
         const parser = createSseParser(emit)
-        while (true) {
+        while (!terminal && !ownController.signal.aborted) {
           const { done, value } = await reader.read()
           if (done) break
           parser.feed(decoder.decode(value, { stream: true }))
         }
-        parser.feed(decoder.decode())
+        if (!terminal) parser.feed(decoder.decode())
         if (!terminal) emit({ event: 'error', data: { code: 'stream_incomplete', message: '回答意外中断，请重试。' } })
       } catch (error) {
-        if (error.name !== 'AbortError' && !terminal) emit({ event: 'error', data: { message: error.message } })
+        if (error.name !== 'AbortError' && !terminal) emit({ event: 'error', data: { message: '连接中断或响应格式异常，请稍后再试。' } })
       } finally {
-        reader?.releaseLock()
+        if (reader) {
+          // An application terminal frame can arrive before the HTTP connection closes.
+          try { await reader.cancel?.() } catch { /* connection already closed */ }
+          reader.releaseLock()
+        }
         if (controller === ownController) controller = null
       }
     },

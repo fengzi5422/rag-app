@@ -65,3 +65,18 @@ describe('createChatStreamer', () => {
     expect(signals[1].aborted).toBe(true)
   })
 })
+
+it('stops reading at the first terminal event even on a persistent connection', async () => {
+  const cancel = vi.fn()
+  const read = vi.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(
+    'event: done\ndata: {"answer":"好"}\n\nevent: token\ndata: {"text":"late"}\n\n'
+  ) })
+  const reader = { read, cancel, releaseLock: vi.fn() }
+  const events = []
+  await createChatStreamer(async () => ({ ok: true, body: { getReader: () => reader } }))
+    .start({}, event => events.push(event))
+  expect(events.map(e => e.event)).toEqual(['done'])
+  expect(read).toHaveBeenCalledOnce()
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(reader.releaseLock).toHaveBeenCalledOnce()
+})

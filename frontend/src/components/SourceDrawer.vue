@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import { Close, Link } from '@element-plus/icons-vue'
 import DocumentViewer from './DocumentViewer.vue'
 import AttachmentViewer from './AttachmentViewer.vue'
@@ -10,13 +10,24 @@ const emit = defineEmits(['close'])
 const selected = ref(null)
 const items = computed(() => dedupeSources(props.sources))
 const attrs = externalLinkAttrs()
+const closeButton = ref(null)
+let previousFocus
+watch(() => props.open, open => {
+  if (open) {
+    previousFocus = document.activeElement
+    nextTick(() => closeButton.value?.focus())
+  } else {
+    selected.value = null
+    previousFocus?.focus?.()
+  }
+})
 </script>
 
 <template>
-  <aside class="source-drawer" :class="{ open }" aria-label="引用资料">
+  <aside class="source-drawer" :inert="!open" @keydown.esc="emit('close')" :class="{ open }" aria-label="引用资料">
     <header>
       <div><span class="eyebrow">REFERENCES</span><h3 class="serif">引用资料</h3></div>
-      <button class="icon-button" aria-label="关闭引用资料" @click="emit('close')"><el-icon><Close /></el-icon></button>
+      <button ref="closeButton" class="icon-button" aria-label="关闭引用资料" @click="emit('close')"><el-icon><Close /></el-icon></button>
     </header>
     <div class="source-scroll">
       <article v-for="source in items" :key="source.key" class="source-card" :class="{ active: source.number === activeNumber }">
@@ -58,4 +69,9 @@ p { font-size:11px; color:var(--seal); margin:0 0 5px; }
 a,.text-button { color:var(--accent-deep); font-size:12px; text-decoration:none; display:inline-flex; align-items:center; gap:4px; }
 .text-button { border:0; border-bottom:1px solid rgba(46,86,79,.25); background:transparent; padding:2px 0; cursor:pointer; }
 .drawer-empty { color:var(--ink-3); text-align:center; padding:48px 20px; font-size:13px; }
+@media(max-width:840px) {
+  .source-drawer {position:absolute;inset:0 auto 0 0;z-index:5}
+  .source-drawer.open {width:100%}
+  header,.source-scroll {min-width:0;overflow-wrap:anywhere}
+}
 </style>

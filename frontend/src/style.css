@@ -13,7 +13,7 @@ html, body, #app { height: 100%; }
   --paper-3: #efece2;       /* 沉降面：旧纸 */
   --ink: #2d2a24;           /* 主文字：浓墨 */
   --ink-2: #66625a;         /* 次文字：淡墨 */
-  --ink-3: #9a958a;         /* 弱文字：宿墨 */
+  --ink-3: #736e64;         /* 弱文字：宿墨 */
   --hairline: #e5e0d2;      /* 细线：界栏 */
   --hairline-soft: #ece7da;
   --accent: #3e6f68;        /* 黛青：主交互色 */
@@ -155,3 +155,9 @@ body {
 .md-body th { background: var(--paper-3); }
 .md-body a { color: var(--accent); text-decoration-color: rgba(62, 111, 104, 0.35); }
 .md-body hr { border: none; border-top: 1px dashed var(--hairline); margin: 12px 0; }
+
+@media(max-width:840px) {
+  .el-dialog {max-width:calc(100vw - 20px)}
+  .el-dialog .el-slider__input {max-width:106px}
+  .el-dialog .el-form-item__content {min-width:0}
+}

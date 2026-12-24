@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { settings, saveSettings } from '../settings'
 import { ElMessage } from 'element-plus'
 
@@ -11,7 +11,14 @@ const visible = computed({
   set: v => emit('update:modelValue', v),
 })
 
+const draft = reactive({})
+const keys = ['topK', 'simThreshold', 'webEnabled', 'streamEnabled', 'useMemory', 'enterSend']
+watch(visible, open => {
+  if (open) for (const key of keys) draft[key] = settings[key]
+}, { immediate: true })
+
 function onSave() {
+  Object.assign(settings, draft)
   saveSettings()
   ElMessage.success('设置已保存')
   visible.value = false
@@ -23,11 +30,11 @@ function onSave() {
     <div class="setting-section"><div class="section-title serif">检索</div>
     <el-form label-position="top">
       <el-form-item label="检索片段数量 top_k">
-        <el-slider v-model="settings.topK" :min="1" :max="10" show-input
+        <el-slider v-model="draft.topK" :min="1" :max="10" show-input
                    input-size="small" style="width: 100%" />
       </el-form-item>
       <el-form-item label="相似度阈值">
-        <el-slider v-model="settings.simThreshold" :min="0.3" :max="0.8" :step="0.05"
+        <el-slider v-model="draft.simThreshold" :min="0.3" :max="0.8" :step="0.05"
                    show-input input-size="small" style="width: 100%" />
         <span class="tip">低于该相似度的知识库片段将被过滤，越高越严格</span>
       </el-form-item>
@@ -35,22 +42,22 @@ function onSave() {
     <div class="setting-section"><div class="section-title serif">回答路径</div>
     <el-form label-position="top">
       <el-form-item label="允许联网">
-        <el-switch v-model="settings.webEnabled" />
+        <el-switch v-model="draft.webEnabled" />
         <span class="tip">开启后仍会先判断问题；只有时效或资料需求才访问网络</span>
       </el-form-item>
       <el-form-item label="流式显示">
-        <el-switch v-model="settings.streamEnabled" />
+        <el-switch v-model="draft.streamEnabled" />
         <span class="tip">逐字显示回答，并同步展示处理阶段</span>
       </el-form-item>
       <el-form-item label="长期记忆">
-        <el-switch v-model="settings.useMemory" />
+        <el-switch v-model="draft.useMemory" />
         <span class="tip">自动归纳会话要点，长对话不遗忘早期内容</span>
       </el-form-item>
     </el-form></div>
     <div class="setting-section"><div class="section-title serif">输入</div>
     <el-form label-position="top">
       <el-form-item label="Enter 快捷发送">
-        <el-switch v-model="settings.enterSend" />
+        <el-switch v-model="draft.enterSend" />
       </el-form-item>
     </el-form></div>
     <template #footer>

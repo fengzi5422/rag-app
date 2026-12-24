@@ -5,6 +5,7 @@ import { Collection, Delete, Edit, Plus, Promotion, VideoPause } from '@element-
 import { renderSafeMarkdown } from '../security'
 import { chat, listKbs, listSessions, getSessionMessages, deleteSession, editMessage, getSessionMemory, listModels, getAttachmentUrl } from '../api'
 import { settings, saveSettings } from '../settings'
+import { markInterrupted, recoverQuestion, handleEnter } from '../answerRecovery'
 import { useChatStream } from '../composables/useChatStream'
 import AttachmentComposer from '../components/AttachmentComposer.vue'
 import { normalizeModelOptions } from '../attachments'
@@ -79,7 +80,7 @@ async function send() {
   input.value = ''
   const modelOptions = { model_id: settings.modelId, model_name: currentModel.value.name, model: currentModel.value.model, thinking_mode: settings.thinkingMode, vision_enabled: settings.visionEnabled, thinking_label: settings.thinkingMode === 'deep' ? '深度思考' : currentModel.value.fast_mode_label || '供应商默认' }
   const userMessage = reactive({ role: 'user', content: question, attachments: attachments.value.cards.map(c => ({ ...c })), modelOptions })
-  const pending = reactive({ role: 'assistant', content: '', sources: [], trace: [], warnings: [], loading: true, phase: 'understanding', modelOptions })
+  const pending = reactive({ question, hadAttachments: !!userMessage.attachments.length, role: 'assistant', content: '', sources: [], trace: [], warnings: [], loading: true, phase: 'understanding', modelOptions })
   messages.value.push(userMessage, pending); sending.value = true; scrollToBottom()
   const payload = {
     question, session_id: currentSession.value, kb_id: selectedKb.value,
@@ -97,7 +98,7 @@ async function send() {
     } catch (error) {
       if (ownVersion !== requestVersion) return
       const detail = error.response?.data?.detail
-      pending.content = detail?.message || (typeof detail === 'string' ? detail : error.message); pending.error = true
+      markInterrupted(pending, detail?.message || (typeof detail === 'string' ? detail : '请求失败，请稍后再试。'))
     } finally { if (ownVersion === requestVersion) { pending.loading = false; sending.value = false; scrollToBottom() } }
     return
   }
@@ -112,7 +113,7 @@ async function send() {
       Object.assign(pending, { content: event.data.answer, sources: event.data.sources || [], trace: event.data.trace || [], elapsedMs: event.data.elapsed_ms, status: event.data.status, loading: false, id: event.data.message_ids?.assistant, warnings: event.data.warnings || [], runId: event.data.run_id })
       pending.modelOptions = event.data.model_options || modelOptions; userMessage.id = event.data.message_ids?.user; composer.value?.refresh(); loadSessions()
     }
-    if (event.event === 'error') { pending.content = event.data.message || '回答生成失败'; pending.error = true; pending.loading = false }
+    if (event.event === 'error') markInterrupted(pending, event.data.message || '回答生成失败。')
     scrollToBottom()
   })
   if (ownVersion === requestVersion) { sending.value = false; pending.loading = false }
@@ -123,10 +124,13 @@ function stop() {
   cancelStream(); sending.value = false
   for (const message of messages.value) {
     if (message.loading) {
-      message.loading = false; message.status = 'interrupted'
-      message.warnings = [...(message.warnings || []), '回答已停止，当前内容可能不完整。']
+      markInterrupted(message, '已停止回答。', true)
     }
   }
+}
+function restoreQuestion(message) {
+  input.value = recoverQuestion(message, input.value)
+  if (message.hadAttachments) ElMessage.info('已恢复问题文字，请核对附件后再发送。')
 }
 function renderAnswer(markdown) {
   return renderSafeMarkdown((markdown || '').replace(/\[(\d+)\]/g, '<button class="citation-mark" data-citation="$1">$1</button>'))
@@ -157,6 +161,13 @@ onUnmounted(stop)
 
 <template>
   <div class="chat-layout">
+    <div class="mobile-history">
+      <select :value="currentSession" aria-label="历史对话" @change="openSession($event.target.value)">
+        <option v-if="!sessions.some(s => s.session_id === currentSession)" :value="currentSession" disabled>当前对话</option>
+        <option v-for="s in sessions" :key="s.session_id" :value="s.session_id">{{ s.preview || '未命名会话' }}</option>
+      </select>
+      <el-button @click="newChat">新建对话</el-button>
+    </div>
     <aside class="session-panel">
       <div class="session-heading"><span class="serif">卷册</span><small>{{ sessions.length }} 则对话</small></div>
       <el-button type="primary" class="new-chat-btn" :icon="Plus" @click="newChat">新建对话</el-button>
@@ -198,6 +209,11 @@ onUnmounted(stop)
                 <div v-if="message.role === 'user'" class="plain">{{ message.content }}</div>
                 <div v-else class="md-body" :class="{ streaming: message.loading && message.content }" v-html="renderAnswer(message.content)" @click="handleAnswerClick($event, message)"></div>
                 <div v-for="notice in message.warnings || []" :key="notice" class="answer-notice" role="status">{{ notice }}</div>
+                <div v-if="message.status === 'interrupted' && message.question" class="recovery">
+                  <el-button size="small" :disabled="sending || !!input" @click="restoreQuestion(message)">将原问题放回输入框</el-button>
+                  <span v-if="input">请先处理当前草稿</span>
+                  <span v-else-if="message.hadAttachments">仅恢复文字，发送前请核对附件</span>
+                </div>
                 <div v-if="message.role === 'assistant' && (message.route || message.sources?.length)" class="answer-footer"><span v-if="message.route" class="route-badge">{{ routeLabels[message.route] || message.route }}</span><button v-if="message.sources?.length" class="source-trigger" @click="openSources(message)">引用 {{ message.sources.length }} 项</button></div>
                 <button class="edit-button" aria-label="编辑消息" @click="startEdit(message)"><el-icon><Edit /></el-icon></button>
               </template>
@@ -206,12 +222,12 @@ onUnmounted(stop)
         </div>
 
         <footer class="input-dock" @dragover.prevent @drop.prevent="composer?.addFiles(Array.from($event.dataTransfer.files))" @paste="composer?.paste($event)">
-          <div class="model-controls"><el-select v-model="settings.modelId" aria-label="对话模型" :disabled="sending" style="width:210px"><el-option v-for="model in models" :key="model.id" :label="model.name" :value="model.id" /></el-select><el-switch v-model="settings.thinkingMode" active-value="deep" inactive-value="fast" active-text="深度思考" :disabled="sending || !currentModel?.supports_deep_thinking" @change="saveSettings" /><el-switch v-model="settings.visionEnabled" active-text="视觉看图" :disabled="sending || !currentModel?.supports_vision" @change="saveSettings" /><small>{{ currentModel?.model || '正在加载模型…' }} · {{ settings.thinkingMode === 'deep' ? '深度思考' : currentModel?.fast_mode_label || '供应商默认' }}</small></div>
+          <div class="model-controls"><el-select v-model="settings.modelId" aria-label="对话模型" :disabled="sending" style="width:210px"><el-option v-for="model in models" :key="model.id" :label="model.name" :value="model.id" /></el-select><el-switch v-model="settings.thinkingMode" active-value="deep" inactive-value="fast" active-text="深度思考" :disabled="sending || !currentModel?.supports_deep_thinking" @change="saveSettings" /><el-switch v-if="settings.visionEnabled != null" v-model="settings.visionEnabled" active-text="视觉看图" :disabled="sending || !currentModel?.supports_vision" @change="saveSettings" /><small>{{ currentModel?.model || '正在加载模型…' }} · {{ settings.thinkingMode === 'deep' ? '深度思考' : currentModel?.fast_mode_label || '供应商默认' }}</small></div>
           <AttachmentComposer ref="composer" :session-id="currentSession" :vision="!!settings.visionEnabled" :disabled="sending || historyLoading" :kbs="kbs" @change="attachments = $event" @uploaded="loadSessions" />
           <small v-if="currentModel && (!currentModel.supports_deep_thinking || !currentModel.supports_vision)" class="capability-note">{{ !currentModel.supports_deep_thinking ? '当前模型未配置深度思考控制。' : '' }}{{ !currentModel.supports_vision ? '当前模型不支持看图，图片使用文字识别。' : '' }}</small>
-          <el-input v-model="input" type="textarea" :autosize="{ minRows: 1, maxRows: 5 }" resize="none" placeholder="写下你的问题…" :disabled="sending || historyLoading" @keydown.enter.exact.prevent="settings.enterSend && send()" />
+          <el-input v-model="input" type="textarea" :autosize="{ minRows: 1, maxRows: 5 }" resize="none" aria-label="提问" placeholder="写下你的问题…" :disabled="sending || historyLoading" @keydown.enter.exact="handleEnter($event, settings.enterSend, send)" />
           <el-button v-if="sending" class="send-button stop" :icon="VideoPause" @click="stop">停止</el-button><el-button v-else type="primary" class="send-button" :icon="Promotion" :disabled="historyLoading || attachments.blocked || !currentModel || (!input.trim() && !attachments.cards.length)" @click="send">发送</el-button>
-          <div class="input-note">Enter 发送 · 回答可能根据问题检索知识库或网络</div>
+          <div class="input-note">{{ settings.enterSend ? 'Enter 发送' : 'Enter 换行' }} · 回答可能根据问题检索知识库或网络</div>
         </footer>
       </main>
       <SourceDrawer :session-id="currentSession" :open="drawerOpen" :sources="drawerSources" :active-number="activeCitation" @close="drawerOpen=false" />
@@ -221,6 +237,7 @@ onUnmounted(stop)
 </template>
 
 <style scoped>
+.recovery{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;color:var(--ink-2);font-size:12px}
 .model-controls{display:flex;align-items:center;gap:14px;width:100%;flex-wrap:wrap}.model-controls small,.model-stamp{font-size:10px;color:var(--ink-3)}.model-stamp{margin-bottom:8px}.history-attachments{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.history-attachments a{font-size:12px;color:var(--accent-deep)}.input-dock{flex-wrap:wrap}.input-dock>.el-textarea{flex:1;min-width:160px}
 
 .answer-notice { margin-top:10px; padding:9px 12px; border-left:3px solid var(--seal); background:var(--paper-2); color:var(--ink-2); font-size:12px; line-height:1.6; }
@@ -231,4 +248,30 @@ onUnmounted(stop)
 .answer-footer{display:flex;gap:12px;align-items:center;margin-top:12px;padding-top:9px;border-top:1px solid var(--hairline-soft)}.route-badge{font-size:10px;letter-spacing:.08em;color:var(--ink-3)}.source-trigger{border:0;background:transparent;color:var(--accent-deep);font-size:12px;cursor:pointer;border-bottom:1px solid rgba(46,86,79,.28)}.edit-button{position:absolute;right:-8px;top:-9px;opacity:0;border:1px solid var(--hairline);background:var(--paper-2);color:var(--ink-3);border-radius:5px;cursor:pointer}.bubble:hover .edit-button{opacity:1}.edit-actions{text-align:right;margin-top:8px}.md-body :deep(.citation-mark){display:inline-grid;place-items:center;min-width:18px;height:18px;margin:0 2px;padding:0 4px;border:0;border-radius:9px;background:var(--accent-wash);color:var(--accent-deep);font:700 10px Georgia,serif;cursor:pointer;vertical-align:2px}.md-body :deep(.citation-mark:hover){background:var(--accent);color:white}
 .input-dock{position:relative;display:flex;gap:10px;padding:14px 18px 30px;border-top:1px solid var(--hairline-soft);background:rgba(253,252,248,.92)}.input-dock :deep(.el-textarea__inner){min-height:43px!important;padding:11px 14px;border-radius:10px;background:var(--paper);box-shadow:0 0 0 1px var(--hairline) inset}.send-button{width:92px;height:43px}.send-button.stop{color:var(--seal);border-color:rgba(176,74,50,.3)}.input-note{position:absolute;left:20px;bottom:7px;color:var(--ink-3);font-size:9px;letter-spacing:.03em}.memory-copy{white-space:pre-wrap;font:13px/1.8 var(--el-font-family);color:var(--ink-2);margin:7px 0 18px}
 @media (max-width:1100px){.session-panel{width:190px}.route-policy{display:none}.chat-toolbar{padding:0 12px}.toolbar-label{display:none}.empty-rules{display:none}.empty-state{padding:20px}.msg-list{padding-left:16px;padding-right:16px}}
+.mobile-history{display:none}
+@media(max-width:840px){
+  .chat-layout{flex-direction:column;gap:4px}
+  .session-panel{display:none}
+  .mobile-history{display:flex;gap:8px}
+  .mobile-history select{flex:1;min-width:0;background:var(--paper);border:1px solid var(--hairline);border-radius:7px;padding:6px;color:var(--ink)}
+  .conversation-shell{min-height:0}
+  .chat-toolbar{height:46px;gap:4px;padding:0 6px}
+  .toolbar-group{flex:1;min-width:0}
+  .toolbar-spacer{display:none}
+  .attachment-composer :deep(.attachment-heading button){white-space:nowrap}
+  .attachment-composer :deep(.attachment-heading span){line-height:1.4}
+  .conversation-shell{position:relative}
+  .toolbar-group .el-select{max-width:100%}
+  .msg-list{padding:12px 8px;min-height:80px}
+  .msg-row{gap:5px}
+  .bubble{min-width:0;max-width:calc(100% - 30px);padding:10px;overflow-wrap:anywhere}
+  .avatar{width:24px;height:24px;font-family:inherit}
+  .empty-state{height:auto;min-height:100%;padding:12px}
+  .input-dock{gap:6px;padding:8px;overflow:auto;max-height:45%;flex-shrink:0}
+  .model-controls{gap:6px}
+  .model-controls small,.input-note{display:none}
+  .model-controls .el-select{width:100%!important}
+  .input-dock>.el-textarea{min-width:0}
+  .send-button{width:65px}
+}
 </style>
